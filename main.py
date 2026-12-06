@@ -1,10 +1,17 @@
-"""Undervisited Radar v1 — rank the next Roblox breakout (make.fun).
+"""Undervisited Radar v2 — rank the next Roblox breakout (make.fun).
 
 Model: ridge regression on log(30-day visits) with 13 robust features,
 fitted offline on the 12 public practice snapshots. Each eligible game is
 scored by z = (predicted log(v30) - log(100000 - visits)) / sigma, i.e. how
 far its projected 30-day gain sits above the visits it still needs to reach
 100k. Games are ranked by z (ties broken by id, fully deterministic).
+
+v2 (polish Round 1, active-period features): lm3 uses the current rate,
+log(max(mean of last 3 days, last-day visits) + 1), so a one-day launch
+burst is not diluted by zero days; rsd is the residual std of the log-fit
+on non-zero days only (0 if fewer than 2), so a burst's level jump is not
+counted as noise. Refit ridge lambda=1, same 13 features.
+LOOCV 9/12 (v1: 8/12; p02 flipped to pass, no passing week flipped)."
 
 Week-type handling, read from the platform-wide daily totals:
 - "none" week (platform flat/down): plat_m7 < 1.09 AND plat_last < 1.05
@@ -25,15 +32,17 @@ import os
 # --- fitted parameters (ridge lambda=1, fit on 12 practice snapshots) ---
 # Feature order: lm3, s14, s7, snz, fav, sess, lage, up, lneed, rsd, m3m7,
 #                spike, zeros
-W = [1.435844, -0.043071, -0.420841, 0.395278, 0.055191, 0.068167,
-     -0.202833, 0.406367, -0.018576, -0.527987, -0.017498, -0.177083,
-     1.192836]
-MU = [4.712229, 0.09547, 0.075864, 0.01757, 0.052467, 1.389871, 3.572775,
-      0.409529, 11.446982, 0.580957, 1.182269, 1.216916, 0.147742]
-SD = [1.546112, 0.144618, 0.154811, 0.080602, 0.029847, 0.774814, 1.581743,
-      0.173186, 0.071477, 0.628354, 0.489785, 0.477771, 0.287697]
+# v2 (polish Round 1): lm3 = log(max(mean of last 3 days, last-day visits)+1),
+# rsd = residual std of the log-fit on non-zero days only (0 if <2).
+W = [1.491024, -0.241043, -0.209467, 0.604218, 0.048206, 0.068939,
+     -0.105512, 0.248685, -0.014343, -0.498031, -0.276635, -0.013512,
+     0.59635]
+MU = [4.818597, 0.09547, 0.075864, 0.01757, 0.052467, 1.389871, 3.572775,
+      0.409529, 11.446982, 0.213035, 1.182269, 1.216916, 0.147742]
+SD = [1.585785, 0.144618, 0.154811, 0.080602, 0.029847, 0.774814, 1.581743,
+      0.173186, 0.071477, 0.211978, 0.489785, 0.477771, 0.287697]
 INTERCEPT = 8.00947
-SIGMA = 0.70196
+SIGMA = 0.668173
 
 NONE_M7 = 1.09
 NONE_LAST = 1.05
@@ -82,9 +91,11 @@ def game_features(g):
     mean = total / n
     m3 = sum(d[-3:]) / 3.0
     m7 = sum(d[-7:]) / 7.0
-    s14, rsd = log_slope(d)
+    m3eff = max(m3, d[-1])
+    s14, _ = log_slope(d)
     s7, _ = log_slope(d[-7:])
     nz = [v for v in d if v > 0]
+    rsd = log_slope(nz)[1] if len(nz) >= 2 else 0.0
     snz = log_slope(nz)[0] if len(nz) >= 3 else 0.0
     visits = g.get("visits") or 0
     fav = (g.get("favorites") or 0) / visits if visits > 0 else 0.0
@@ -98,7 +109,7 @@ def game_features(g):
     if need < 1:
         need = 1
     return [
-        math.log(m3 + 1.0),
+        math.log(m3eff + 1.0),
         clip(s14, -0.1, 0.35),
         clip(s7, -0.1, 0.35),
         clip(snz, -0.1, 0.35),
